@@ -1,0 +1,11 @@
+.env
+*.env
+*token*
+*secret*
+*password*
+*.ymgr
+pending-phone-approval.json
+sell-alert-state.json
+__pycache__/
+*.mp3
+*.wav

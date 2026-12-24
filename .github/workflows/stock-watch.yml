@@ -1,0 +1,48 @@
+name: מעקב מניות
+
+on:
+  schedule:
+    - cron: "*/30 10-17 * * 1-4"
+      timezone: "Asia/Jerusalem"
+    - cron: "*/30 10-13 * * 5"
+      timezone: "Asia/Jerusalem"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "בדיקה יבשה בלי צינתוק"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: שחזור מצב התראות מהרצה קודמת
+        uses: actions/cache/restore@v4
+        with:
+          path: checker/state.json
+          key: stock-watch-state-${{ github.run_id }}
+          restore-keys: |
+            stock-watch-state-
+      - name: בדיקה אחת קצרה
+        env:
+          YEMOT_TOKEN: ${{ secrets.YEMOT_TOKEN }}
+          ALERTS_ENABLED: ${{ vars.ALERTS_ENABLED }}
+        run: |
+          [ -f checker/config.json ] || cp checker/config.example.json checker/config.json
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            python3 checker/checker.py --dry-run --force
+          else
+            python3 checker/checker.py
+          fi
+      - name: שמירת מצב התראות להרצה הבאה
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: checker/state.json
+          key: stock-watch-state-${{ github.run_id }}

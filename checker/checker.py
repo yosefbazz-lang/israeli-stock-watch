@@ -1,0 +1,315 @@
+#!/usr/bin/env python3
+"""בודק מעקב מניות חינמי: פער קנייה ורווח נטו למנות, בלי ספריות חיצוניות.
+
+ברירת מחדל: בדיקה יבשה (dry-run), בלי צינתוק. צינתוק נשלח רק אם
+ALERTS_ENABLED=true וגם YEMOT_TOKEN מוגדר, ורק דרך voice-alerts/yemot.py.
+
+הסקריפט לא נכנס לברוקר: הוא לא בודק יתרת מזומן ולא מבצע קנייה/מכירה.
+התראת קנייה אומרת במפורש שצריך לבדוק יתרה לפני ביצוע.
+מקור נתונים: עמוד ביזפורטל הציבורי של הנייר (ספר פקודות, שערים באגורות).
+הנתונים עלולים להיות בהשהיה; לפני ביצוע בודקים ספר מרוענן בברוקר.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+from html.parser import HTMLParser
+from zoneinfo import ZoneInfo
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+IL = ZoneInfo("Asia/Jerusalem")
+DEFAULT_URL = "https://www.bizportal.co.il/capitalmarket/quote/generalview/{id}"
+
+
+# ---------- זמן מסחר ----------
+def in_market_hours(now):
+    """שני-חמישי 10:00-17:20, שישי 10:00-13:40, שעון ישראל."""
+    wd = now.weekday()  # שני=0 ... שישי=4, שבת=5, ראשון=6
+    t = now.hour * 60 + now.minute
+    if wd <= 3:
+        return 10 * 60 <= t <= 17 * 60 + 20
+    if wd == 4:
+        return 10 * 60 <= t <= 13 * 60 + 40
+    return False
+
+
+# ---------- משיכת ספר פקודות ----------
+class TableParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tables, self._table, self._row, self._cell = [], None, None, None
+        self.text = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self._table = []
+        elif tag == "tr" and self._table is not None:
+            self._row = []
+        elif tag in ("td", "th") and self._row is not None:
+            self._cell = []
+
+    def handle_endtag(self, tag):
+        if tag == "table" and self._table is not None:
+            self.tables.append(self._table)
+            self._table = None
+        elif tag == "tr" and self._row is not None:
+            if self._table is not None:
+                self._table.append(self._row)
+            self._row = None
+        elif tag in ("td", "th") and self._cell is not None:
+            self._row.append("".join(self._cell).strip())
+            self._cell = None
+
+    def handle_data(self, data):
+        self.text.append(data)
+        if self._cell is not None:
+            self._cell.append(data)
+
+
+def num(s):
+    s = (s or "").replace(",", "").replace("%", "").strip()
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def parse_bizportal(html):
+    """מחזיר dict: last (ש״ח), bids/asks רשימת (מחיר ש״ח, כמות)."""
+    p = TableParser()
+    p.feed(html)
+    text = " ".join(p.text)
+    m = re.search(r"שער אחרון\s*([\d,]+(?:\.\d+)?)\s*אגורות", text)
+    last = num(m.group(1)) / 100.0 if m else None
+    bids, asks = [], []
+    for table in p.tables:
+        if not table:
+            continue
+        header = " ".join(table[0])
+        # טבלת ביקוש: % שינוי | כמות | שווי | לימיט ; טבלת היצע: לימיט | שווי | כמות | % שינוי
+        is_bid = header.find("כמות") < header.find("לימיט") and "לימיט" in header
+        is_ask = "לימיט" in header and header.find("לימיט") < header.find("כמות")
+        if not (is_bid or is_ask):
+            continue
+        for row in table[1:]:
+            cells = [num(c) for c in row]
+            if len(cells) < 4 or any(c is None for c in cells):
+                continue
+            if is_bid:
+                qty, price_ag = cells[1], cells[3]
+            else:
+                price_ag, qty = cells[0], cells[2]
+            if price_ag > 0 and qty > 0:
+                (bids if is_bid else asks).append((price_ag / 100.0, int(qty)))
+    bids.sort(key=lambda x: -x[0])
+    asks.sort(key=lambda x: x[0])
+    return {"last": last, "bids": bids, "asks": asks}
+
+
+def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
+    url = url_template.format(id=sec_id)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 stock-watch-checker"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        html = resp.read().decode("utf-8", errors="replace")
+    return parse_bizportal(html)
+
+
+# ---------- חישובים ----------
+def walk_cost(levels, qty):
+    """עלות/תמורה בהליכה על רמות; None אם אין מספיק כמות."""
+    total, left = 0.0, qty
+    for price, q in levels:
+        take = min(q, left)
+        total += take * price
+        left -= take
+        if left == 0:
+            return total
+    return None
+
+
+def buy_options(stock, book, commission):
+    """אפשרויות קנייה לפי הכללים, בלי כפולות, עם עלות כולל עמלה."""
+    asks = book["asks"]
+    if not asks or not book["last"]:
+        return None
+    gap = (asks[0][0] - book["last"]) / book["last"] * 100.0
+    cands = [("מינימום", stock["min_qty"])]
+    if len(asks) >= 2:
+        cands.append(("סילוק ראשון ויחידה מהשני", asks[0][1] + 1))
+    if len(asks) >= 3:
+        cands.append(("סילוק שני ויחידה מהשלישי", asks[0][1] + asks[1][1] + 1))
+    options, seen = [], set()
+    for label, qty in cands:
+        if qty < stock["min_qty"] or qty in seen:
+            continue
+        seen.add(qty)
+        gross = walk_cost(asks, qty)
+        if gross is None:
+            continue
+        options.append({"label": label, "qty": qty,
+                        "limit": asks[min(len(asks) - 1, _level_of(asks, qty))][0],
+                        "cost": round(gross + commission, 2)})
+    return {"gap_pct": round(gap, 2), "options": options}
+
+
+def _level_of(levels, qty):
+    acc = 0
+    for i, (_, q) in enumerate(levels):
+        acc += q
+        if acc >= qty:
+            return i
+    return len(levels) - 1
+
+
+def lot_net(lot, book, commission, tax_rate):
+    """רווח נטו למנה לפי ממוצע משוקלל של קונים, עמלה בפועל ויחסית."""
+    proceeds = walk_cost(book["bids"], lot["qty"])
+    if proceeds is None:
+        return None
+    cost = lot["qty"] * lot["buy_price"] + lot.get("buy_commission", commission)
+
+    def net(sell_comm):
+        profit = proceeds - sell_comm - cost
+        tax = max(profit, 0.0) * tax_rate
+        return profit - tax
+
+    rel_comm = commission * lot["qty"] / lot["total_holding"] if lot.get("total_holding") else commission
+    return {
+        "proceeds": round(proceeds, 2),
+        "wavg": round(proceeds / lot["qty"], 4),
+        "cost": round(cost, 2),
+        "net_actual": round(net(commission), 2),
+        "net_actual_pct": round(net(commission) / cost * 100.0, 2),
+        "net_relative": round(net(rel_comm), 2),
+        "net_relative_pct": round(net(rel_comm) / cost * 100.0, 2),
+    }
+
+
+# ---------- מצב התראות ----------
+def load_state(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_state(path, state):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=2)
+
+
+def send_alert(text, dry_run):
+    """שולח צינתוק רק אם מופעל במפורש ויש טוקן; אחרת רק מדפיס."""
+    enabled = os.environ.get("ALERTS_ENABLED", "").lower() == "true"
+    if dry_run or not enabled or not os.environ.get("YEMOT_TOKEN"):
+        print(f"[יבש, לא נשלח צינתוק] {text}")
+        return False
+    yemot = os.path.join(ROOT, "voice-alerts", "yemot.py")
+    subprocess.run([sys.executable, yemot, "alert", text], check=True, timeout=90)
+    print(f"[נשלח צינתוק] {text}")
+    return True
+
+
+# ---------- ראשי ----------
+def main():
+    ap = argparse.ArgumentParser(description="בודק פער קנייה ורווח נטו למנות")
+    ap.add_argument("--config", default=os.path.join(ROOT, "checker", "config.json"))
+    ap.add_argument("--state", default=os.path.join(ROOT, "checker", "state.json"))
+    ap.add_argument("--mock", help="קובץ JSON עם ספרי פקודות לדוגמה, במקום משיכה חיה")
+    ap.add_argument("--force", action="store_true", help="בדוק גם מחוץ לשעות מסחר")
+    ap.add_argument("--dry-run", action="store_true", help="לעולם לא לשלוח צינתוק")
+    args = ap.parse_args()
+
+    with open(args.config, encoding="utf-8") as fh:
+        cfg = json.load(fh)
+    now = datetime.datetime.now(IL)
+    if not args.force and not args.mock and not in_market_hours(now):
+        print(f"{now:%Y-%m-%d %H:%M} שעון ישראל: מחוץ לשעות מסחר, לא בודק.")
+        return 0
+
+    mock = {}
+    if args.mock:
+        with open(args.mock, encoding="utf-8") as fh:
+            mock = {str(k): {"last": v["last"],
+                             "bids": [tuple(x) for x in v["bids"]],
+                             "asks": [tuple(x) for x in v["asks"]]}
+                    for k, v in json.load(fh).items()}
+
+    commission = cfg.get("commission", 2.90)
+    tax_rate = cfg.get("tax_rate", 0.25)
+    gap_threshold = cfg.get("gap_threshold_pct", 1.5)
+    state = load_state(args.state)
+    today = now.strftime("%Y-%m-%d")
+    books = {}
+
+    for stock in cfg["stocks"]:
+        sid = str(stock["id"])
+        try:
+            book = mock.get(sid) if args.mock else fetch_book(
+                sid, cfg.get("url_template", DEFAULT_URL))
+        except Exception as exc:  # מקור לא נגיש: מדווחים וממשיכים
+            print(f"{stock['name']} ({sid}): משיכה נכשלה: {exc}")
+            continue
+        if not book or book["last"] is None:
+            print(f"{stock['name']} ({sid}): אין נתונים מהמקור.")
+            continue
+        books[sid] = book
+        res = buy_options(stock, book, commission)
+        if not res:
+            print(f"{stock['name']}: שער אחרון {book['last']:.3f}, אין היצע.")
+            continue
+        print(f"{stock['name']}: שער אחרון {book['last']:.3f} ש״ח, "
+              f"מוכר ראשון {book['asks'][0][0]:.3f}×{book['asks'][0][1]}, "
+              f"פער {res['gap_pct']:.2f}%")
+        if res["gap_pct"] >= gap_threshold and res["options"]:
+            key = f"buy:{sid}:{today}"
+            opts = "; ".join(f"{o['label']}: {o['qty']} יחידות, כ־{o['cost']:.0f} שקלים"
+                             for o in res["options"])
+            text = (f"קנייה אפשרית, {stock['name']}, פער {res['gap_pct']:.1f} אחוז. {opts}. "
+                    f"שים לב: צריך לבדוק יתרת מזומן בחשבון לפני ביצוע.")
+            if state.get(key):
+                print("  כבר הותרע היום על אותה מניה, לא חוזר.")
+            else:
+                if send_alert(text, args.dry_run):
+                    state[key] = now.isoformat()
+                elif not args.dry_run:
+                    state[key] = now.isoformat()  # גם ביבש־מוגדר לא מציפים
+
+    for lot in cfg.get("lots", []):
+        sid = str(lot["stock_id"])
+        book = books.get(sid)
+        if not book:
+            continue
+        r = lot_net(lot, book, commission, tax_rate)
+        if not r:
+            print(f"מנה {lot['name']}: אין מספיק קונים למכירת כל המנה.")
+            continue
+        print(f"מנה {lot['name']}: ממוצע קונים {r['wavg']:.3f}, תמורה {r['proceeds']:.2f}, "
+              f"עלות {r['cost']:.2f}, רווח נטו עמלה בפועל {r['net_actual']:.2f} ש״ח "
+              f"({r['net_actual_pct']:.2f}%), עמלה יחסית {r['net_relative']:.2f} ש״ח "
+              f"({r['net_relative_pct']:.2f}%)")
+        pct = r["net_actual_pct"]
+        level = 5 if pct >= cfg.get("sell_alert_2_pct", 5.0) else \
+            3 if pct >= cfg.get("sell_alert_1_pct", 3.0) else 0
+        key = f"sell:{lot['name']}"
+        prev = state.get(key, {})
+        if pct < cfg.get("sell_reset_pct", 1.5):
+            state[key] = {"alerted": 0}
+        elif level and level > prev.get("alerted", 0):
+            text = (f"מכירה אפשרית, {lot['name']}. רווח נטו {pct:.1f} אחוזים, "
+                    f"כ־{r['net_actual']:.0f} שקלים.")
+            send_alert(text, args.dry_run)
+            state[key] = {"alerted": level, "at": now.isoformat()}
+
+    save_state(args.state, state)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

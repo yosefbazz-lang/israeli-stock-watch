@@ -228,6 +228,19 @@ def main():
 
     with open(args.config, encoding="utf-8") as fh:
         cfg = json.load(fh)
+    # מנות אמיתיות נשמרות בקובץ פרטי בימות המשיח, לא בריפו.
+    if os.environ.get("YEMOT_TOKEN"):
+        try:
+            sys.path.insert(0, os.path.join(ROOT, "voice-alerts"))
+            import yemot
+            private = json.loads(yemot.download_text("ivr2:/checker/lots.json"))
+            if private.get("lots"):
+                cfg["lots"] = private["lots"]
+                print(f"נטענו {len(private['lots'])} מנות מהקובץ הפרטי.")
+            if "buy_alerts_enabled" in private:
+                cfg["buy_alerts_enabled"] = bool(private["buy_alerts_enabled"])
+        except Exception as exc:
+            print(f"טעינת מנות פרטיות נכשלה, ממשיך עם הגדרות הדוגמה: {exc}")
     test_flag = os.path.join(ROOT, "checker", "TEST_ALERT")
     try:
         with open(test_flag, encoding="utf-8") as fh:
@@ -276,7 +289,7 @@ def main():
         print(f"{stock['name']}: שער אחרון {book['last']:.3f} ש״ח, "
               f"מוכר ראשון {book['asks'][0][0]:.3f}×{book['asks'][0][1]}, "
               f"פער {res['gap_pct']:.2f}%")
-        if res["gap_pct"] >= gap_threshold and res["options"]:
+        if cfg.get("buy_alerts_enabled", True) and res["gap_pct"] >= gap_threshold and res["options"]:
             key = f"buy:{sid}:{today}"
             opts = "; ".join(f"{o['label']}: {o['qty']} יחידות, כ־{o['cost']:.0f} שקלים"
                              for o in res["options"])

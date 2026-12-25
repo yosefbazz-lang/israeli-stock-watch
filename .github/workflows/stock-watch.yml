@@ -2,9 +2,9 @@ name: מעקב מניות
 
 on:
   schedule:
-    - cron: "*/30 10-17 * * 1-4"
+    - cron: "7,37 10-17 * * 1-4"
       timezone: "Asia/Jerusalem"
-    - cron: "*/30 10-13 * * 5"
+    - cron: "7,37 10-13 * * 5"
       timezone: "Asia/Jerusalem"
   workflow_dispatch:
     inputs:

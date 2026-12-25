@@ -2,7 +2,7 @@ name: מעקב מניות
 
 on:
   schedule:
-    - cron: "52,7,37 7-15 * * 1-5"
+    - cron: "*/10 7-15 * * 1-5"
   workflow_dispatch:
     inputs:
       dry_run:

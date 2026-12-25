@@ -1,0 +1,23 @@
+name: שומר עצירות
+on:
+  schedule:
+    - cron: "15 11,14,17 * * 1-4"
+      timezone: "Asia/Jerusalem"
+    - cron: "15 11,13 * * 5"
+      timezone: "Asia/Jerusalem"
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  watchdog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: בדיקת הרצה אחרונה של מעקב מניות
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh api "repos/${{ github.repository }}/actions/workflows/stock-watch.yml/runs?per_page=1" --jq '.workflow_runs[0] | "\(.status) \(.conclusion) \(.created_at)"')
+          echo "הרצה אחרונה: $last"
+          echo "$last" | grep -q "completed success" || { echo "ההרצה האחרונה לא הצליחה או לא הסתיימה"; exit 1; }

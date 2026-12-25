@@ -228,6 +228,15 @@ def main():
 
     with open(args.config, encoding="utf-8") as fh:
         cfg = json.load(fh)
+    test_flag = os.path.join(ROOT, "checker", "TEST_ALERT")
+    try:
+        with open(test_flag, encoding="utf-8") as fh:
+            test_on = fh.read().strip() == "1"
+    except OSError:
+        test_on = False
+    if test_on:
+        send_alert("בדיקת צינתוק. זו בדיקה בלבד, אין התראה אמיתית ואין לבצע כלום.", args.dry_run)
+        return 0
     now = datetime.datetime.now(IL)
     if not args.force and not args.mock and not in_market_hours(now):
         print(f"{now:%Y-%m-%d %H:%M} שעון ישראל: מחוץ לשעות מסחר, לא בודק.")

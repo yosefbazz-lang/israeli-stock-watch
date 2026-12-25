@@ -1,0 +1,17 @@
+name: כללי PR
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: שורת בעלים נוכחי ותגית מחלקה
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          echo "$BODY" | grep -q "בעלים נוכחי:" || { echo "חסרה שורת בעלים נוכחי"; exit 1; }
+          echo "$BODY" | grep -q "\[מחלקה:" || { echo "חסרה תגית מחלקה"; exit 1; }
+          echo "כללי PR עברו."

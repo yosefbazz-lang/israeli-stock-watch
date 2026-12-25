@@ -10,7 +10,8 @@ PATTERNS = [
     ("טוקן", re.compile(r"token\s*=\s*['\"][^'\"]{8,}", re.I)),
     ("טוקן ימות המשיח", re.compile(r"YEMOT_TOKEN\s*=\s*(?!<|\.\.\.)\S{6,}")),
     ("סיסמה", re.compile(r"password\s*[:=]\s*\S+", re.I)),
-    ("מזהה תיקייה", re.compile(r"(?:BK_FOLDER|FILES_FOLDER)\s*=\s*['\"][A-Za-z0-9_-]{20,}['\"]")),
+    ("מזהה תיקייה", re.compile(r"(?:BK_FOLDER|FILES_FOLDER|FOLDER_ID|FILE_ID|DRIVE_ID)\s*=\s*['\"][A-Za-z0-9_-]{20,}['\"]")),
+    ("מזהה תיקייה בקישור", re.compile(r"(?:drive|docs)\.google\.com/\S*(?:folders/|/d/|open\?id=)[A-Za-z0-9_-]{20,}")),
 ]
 MAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
@@ -34,13 +35,14 @@ def selftest():
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         root = pathlib.Path(d)
-        (root / "bad.txt").write_text("BK_FOLDER = 'AAAAAAAAAAAAAAAAAAAAAAAA'\nmail someone@real-domain.co.il\n", encoding="utf-8")
+        (root / "bad.txt").write_text("BK_FOLDER = 'AAAAAAAAAAAAAAAAAAAAAAAA'\nmail someone@real-domain.co.il\nhttps://drive.google.com/drive/folders/BBBBBBBBBBBBBBBBBBBBBBBB\n", encoding="utf-8")
         (root / "good.txt").write_text("BK_FOLDER = ''\nmail noreply@github.com\n", encoding="utf-8")
         bad = scan(root)
         assert any("מזהה תיקייה" in b for b in bad), bad
+        assert any("מזהה תיקייה בקישור" in b for b in bad), bad
         assert any("דוא״ל" in b for b in bad), bad
         assert not any("good.txt" in b for b in bad), bad
-        assert not any("AAAA" in b or "someone@" in b for b in bad), bad
+        assert not any("AAAA" in b or "BBBB" in b or "someone@" in b for b in bad), bad
     print("מבחן שלילי עבר: מזהה מדומה נתפס, קובץ נקי עובר, בלי הדפסת ערכים.")
 
 if "--selftest" in sys.argv:

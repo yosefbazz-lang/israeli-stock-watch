@@ -234,6 +234,9 @@ def main():
             sys.path.insert(0, os.path.join(ROOT, "voice-alerts"))
             import yemot
             private = json.loads(yemot.download_text("ivr2:/checker/lots.json"))
+            if private.get("stocks"):
+                cfg["stocks"] = [x for x in private["stocks"] if x.get("active", True)]
+                print(f"נטענו {len(cfg['stocks'])} מניות מעקב מהקובץ הפרטי.")
             if private.get("lots"):
                 cfg["lots"] = private["lots"]
                 print(f"נטענו {len(private['lots'])} מנות מהקובץ הפרטי.")

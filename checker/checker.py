@@ -291,10 +291,11 @@ def main():
               f"פער {res['gap_pct']:.2f}%")
         if cfg.get("buy_alerts_enabled", True) and res["gap_pct"] >= gap_threshold and res["options"]:
             key = f"buy:{sid}:{today}"
-            opts = "; ".join(f"{o['label']}: {o['qty']} יחידות, כ־{o['cost']:.0f} שקלים"
-                             for o in res["options"])
-            text = (f"קנייה אפשרית, {stock['name']}, פער {res['gap_pct']:.1f} אחוז. {opts}. "
-                    f"שים לב: צריך לבדוק יתרת מזומן בחשבון לפני ביצוע.")
+            words = ["אחת", "שתיים", "שלוש", "ארבע"]
+            opts = ". ".join(f"{words[i]}: {o['label']}, כ־{o['cost']:.0f} שקלים"
+                              for i, o in enumerate(res["options"]))
+            text = (f"קנייה, {stock['name']}, פער {res['gap_pct']:.1f} אחוז. {opts}. "
+                    f"{words[len(res['options'])]}: דחייה.")
             if state.get(key):
                 print("  כבר הותרע היום על אותה מניה, לא חוזר.")
             else:
@@ -324,8 +325,10 @@ def main():
         if pct < cfg.get("sell_reset_pct", 1.5):
             state[key] = {"alerted": 0}
         elif level and level > prev.get("alerted", 0):
-            text = (f"מכירה אפשרית, {lot['name']}. רווח נטו {pct:.1f} אחוזים, "
-                    f"כ־{r['net_actual']:.0f} שקלים.")
+            wait = "לחכות לחמישה אחוזים" if level == 3 else "לחכות לעלייה נוספת"
+            text = (f"מכירה, {lot['name']}. רווח נטו {pct:.1f} אחוזים, "
+                    f"כ־{r['net_actual']:.0f} שקלים. אחת: למכור {lot['qty']} יחידות עכשיו. "
+                    f"שתיים: {wait}. שלוש: לא למכור.")
             send_alert(text, args.dry_run)
             state[key] = {"alerted": level, "at": now.isoformat()}
 

@@ -59,7 +59,7 @@
 ## שימוש בקוד
 
 ```bash
-export YEMOT_TOKEN="מספר-המערכת:הסיסמה"   # רק במחשב המקומי, לא בריפו
+export YEMOT_TOKEN=<מספר-מערכת:סיסמה>
 python3 yemot.py dir ivr2:/1
 python3 yemot.py alert-audio alert.mp3
 python3 yemot.py alert "טקסט התראה לגיבוי"

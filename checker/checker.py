@@ -131,10 +131,15 @@ def walk_cost(levels, qty):
     return None
 
 
+def crossed(book):
+    """ספר מצטלב הוא שלב מכרז, לא מסחר רציף: אין התראה ממנו."""
+    return bool(book["bids"] and book["asks"] and book["bids"][0][0] >= book["asks"][0][0])
+
+
 def buy_options(stock, book, commission):
     """אפשרויות קנייה לפי הכללים, בלי כפולות, עם עלות כולל עמלה."""
     asks = book["asks"]
-    if not asks or not book["last"]:
+    if crossed(book) or not asks or not book["last"]:
         return None
     gap = (asks[0][0] - book["last"]) / book["last"] * 100.0
     cands = [("מינימום", stock["min_qty"])]
@@ -167,6 +172,8 @@ def _level_of(levels, qty):
 
 def lot_net(lot, book, commission, tax_rate):
     """רווח נטו למנה לפי ממוצע משוקלל של קונים, עמלה בפועל ויחסית."""
+    if crossed(book):
+        return None
     proceeds = walk_cost(book["bids"], lot["qty"])
     if proceeds is None:
         return None

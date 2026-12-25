@@ -2,8 +2,7 @@ name: מעקב מניות
 
 on:
   schedule:
-    - cron: "47,7,37 7-15 * * 1-5"
-      timezone: "UTC"
+    - cron: "52,7,37 7-15 * * 1-5"
   workflow_dispatch:
     inputs:
       dry_run:

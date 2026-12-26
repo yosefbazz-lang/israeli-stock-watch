@@ -196,6 +196,44 @@ def lot_net(lot, book, commission, tax_rate):
     }
 
 
+# ---------- צילום ספר ----------
+def snapshot_due(now):
+    """חלונות צילום: 10:30, סוף יום 17:05 שני-חמישי, 13:25 שישי."""
+    t=now.hour*60+now.minute; wd=now.weekday()
+    if wd>4: return None
+    if 10*60+25<=t<=10*60+40: return "morning"
+    if wd<=3 and 17*60<=t<=17*60+15: return "close"
+    if wd==4 and 13*60+20<=t<=13*60+35: return "close"
+    return None
+
+def book_snapshot(stock, book):
+    def side(levels):
+        lv=levels[:5]; qty=sum(q for _,q in lv)
+        return {"levels":[[pr,q] for pr,q in lv],"total_qty":qty,
+                "wavg":round(sum(pr*q for pr,q in lv)/qty,4) if qty else None}
+    bids,asks=side(book["bids"]),side(book["asks"])
+    spread=None
+    if book["bids"] and book["asks"]:
+        spread=round((book["asks"][0][0]-book["bids"][0][0])/book["bids"][0][0]*100,2)
+    return {"name":stock["name"],"id":str(stock["id"]),"last":book["last"],
+            "crossed":crossed(book),"spread_pct":spread,"bids":bids,"asks":asks}
+
+def save_snapshot(snap, dry_run):
+    """שומר צילום בקובץ פרטי בימות המשיח, ממוזג לפי תאריך וסוג."""
+    if dry_run or not os.environ.get("YEMOT_TOKEN"):
+        print(f"[צילום יבש] {snap['date']} {snap['kind']}: {len(snap['stocks'])} מניות")
+        return False
+    sys.path.insert(0, os.path.join(ROOT,"voice-alerts")); import yemot
+    try: data=json.loads(yemot.download_text("ivr2:/checker/snapshots.json"))
+    except Exception: data={}
+    data.setdefault(snap["date"],{})[snap["kind"]]=snap
+    # שומרים 60 יום אחרונים בלבד
+    for k in sorted(data)[:-60]: del data[k]
+    yemot.call("UploadTextFile",{"what":"ivr2:/checker/snapshots.json",
+        "contents":json.dumps(data,ensure_ascii=False)})
+    print(f"[צילום נשמר] {snap['date']} {snap['kind']}: {len(snap['stocks'])} מניות")
+    return True
+
 # ---------- מצב התראות ----------
 def load_state(path):
     try:
@@ -231,6 +269,7 @@ def main():
     ap.add_argument("--mock", help="קובץ JSON עם ספרי פקודות לדוגמה, במקום משיכה חיה")
     ap.add_argument("--force", action="store_true", help="בדוק גם מחוץ לשעות מסחר")
     ap.add_argument("--dry-run", action="store_true", help="לעולם לא לשלוח צינתוק")
+    ap.add_argument("--snapshot", action="store_true", help="צלם ספר עכשיו, גם מחוץ לחלון")
     args = ap.parse_args()
 
     with open(args.config, encoding="utf-8") as fh:
@@ -342,6 +381,11 @@ def main():
             send_alert(text, args.dry_run)
             state[key] = {"alerted": level, "at": now.isoformat()}
 
+    kind = "test" if args.snapshot else snapshot_due(now)
+    if kind and books:
+        save_snapshot({"date":today,"kind":kind,"at":now.isoformat(),
+            "stocks":[book_snapshot(st,books[str(st["id"])]) for st in cfg["stocks"]
+                      if str(st["id"]) in books]}, args.dry_run)
     save_state(args.state, state)
     return 0
 

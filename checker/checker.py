@@ -249,16 +249,63 @@ def save_state(path, state):
         json.dump(state, fh, ensure_ascii=False, indent=2)
 
 
-def send_alert(text, dry_run):
-    """שולח צינתוק רק אם מופעל במפורש ויש טוקן; אחרת רק מדפיס."""
+def _yemot():
+    sys.path.insert(0, os.path.join(ROOT, "voice-alerts"))
+    import yemot
+    return yemot
+
+def send_alert(text, dry_run, pending=None):
+    """צינתוק רק אם מופעל ויש טוקן. לפניו: התראה ממתינה ותשובה לכל בחירה."""
     enabled = os.environ.get("ALERTS_ENABLED", "").lower() == "true"
     if dry_run or not enabled or not os.environ.get("YEMOT_TOKEN"):
         print(f"[יבש, לא נשלח צינתוק] {text}")
         return False
-    yemot = os.path.join(ROOT, "voice-alerts", "yemot.py")
-    subprocess.run([sys.executable, yemot, "alert", text], check=True, timeout=90)
+    yemot = _yemot()
+    if pending:
+        yemot.call("UploadTextFile", {"what": "ivr2:/checker/pending.json",
+            "contents": json.dumps(pending, ensure_ascii=False)})
+        for key, opt in pending["keys"].items():
+            yemot.call("UploadTextFile", {
+                "what": f"ivr2:/1/{key}/000.tts", "contents": opt["response"]})
+    yemot_path = os.path.join(ROOT, "voice-alerts", "yemot.py")
+    subprocess.run([sys.executable, yemot_path, "alert", text], check=True, timeout=90)
     print(f"[נשלח צינתוק] {text}")
     return True
+
+def check_pending_key(now):
+    """קורא הקשת אישור מהיומן ורושם אותה בהתראה הממתינה הפרטית."""
+    if not os.environ.get("YEMOT_TOKEN"):
+        return None
+    yemot = _yemot()
+    try:
+        pending = json.loads(yemot.download_text("ivr2:/checker/pending.json"))
+    except Exception:
+        return None
+    if pending.get("status") != "pending" or pending.get("chosen_key"):
+        return None
+    created = pending.get("created_at", "")
+    res = yemot.check_approval(created[:10], created[11:19])
+    entries = [e for e in res["entries"]
+               if e["action"].split("_")[1] in pending.get("keys", {})]
+    if not entries:
+        if now.isoformat() > pending.get("expires_at", ""):
+            pending["status"] = "expired"
+            yemot.call("UploadTextFile", {"what": "ivr2:/checker/pending.json",
+                "contents": json.dumps(pending, ensure_ascii=False)})
+        return None
+    key = entries[-1]["action"].split("_")[1]
+    pending.update({"chosen_key": key, "chosen_at": now.isoformat(),
+                    "status": "answered"})
+    yemot.call("UploadTextFile", {"what": "ivr2:/checker/pending.json",
+        "contents": json.dumps(pending, ensure_ascii=False)})
+    print(f"[הקשה נקראה] {pending.get('type')} {pending.get('stock_name')}: בחירה {key}")
+    return pending
+
+def make_pending(kind, name, sid, keys, now):
+    return {"type": kind, "stock_name": name, "stock_id": sid, "keys": keys,
+            "created_at": now.isoformat(),
+            "expires_at": (now + datetime.timedelta(minutes=30)).isoformat(),
+            "status": "pending", "chosen_key": None}
 
 
 # ---------- ראשי ----------
@@ -348,7 +395,16 @@ def main():
             if state.get(key):
                 print("  כבר הותרע היום על אותה מניה, לא חוזר.")
             else:
-                if send_alert(text, args.dry_run):
+                keys = {str(i+1): {"action": "buy", "label": o["label"],
+                        "quantity": o["qty"], "limit": o["limit"],
+                        "estimated_cost": o["cost"],
+                        "response": f"נבחרה קנייה, {stock['name']}, {o['label']}. "
+                                    "אבדוק מחיר ויתרה לפני ביצוע."}
+                        for i, o in enumerate(res["options"])}
+                keys[str(len(keys)+1)] = {"action": "reject", "label": "דחייה",
+                    "response": "הקנייה נדחתה. לא יבוצע כלום."}
+                if send_alert(text, args.dry_run,
+                              make_pending("buy", stock["name"], sid, keys, now)):
                     state[key] = now.isoformat()
                 elif not args.dry_run:
                     state[key] = now.isoformat()  # גם ביבש־מוגדר לא מציפים
@@ -378,9 +434,22 @@ def main():
             text = (f"מכירה, {lot['name']}. רווח נטו {pct:.1f} אחוזים, "
                     f"כ־{r['net_actual']:.0f} שקלים. אחת: למכור {lot['qty']} יחידות עכשיו. "
                     f"שתיים: {wait}. שלוש: לא למכור.")
-            send_alert(text, args.dry_run)
+            keys = {"1": {"action": "sell", "label": "למכור עכשיו",
+                          "quantity": lot["qty"],
+                          "response": f"נבחרה מכירה, {lot['name']}. אבדוק מחיר לפני ביצוע."},
+                    "2": {"action": "wait", "label": wait,
+                          "response": "נבחר לחכות. ההתראה הבאה תישאר פעילה."},
+                    "3": {"action": "do_not_sell", "label": "לא למכור",
+                          "response": "נבחר לא למכור. לא יבוצע כלום."}}
+            send_alert(text, args.dry_run,
+                       make_pending("sell", lot["name"], sid, keys, now))
             state[key] = {"alerted": level, "at": now.isoformat()}
 
+    if not args.dry_run:
+        try:
+            check_pending_key(now)
+        except Exception as exc:
+            print(f"קריאת הקשה נכשלה: {exc}")
     kind = "test" if args.snapshot else snapshot_due(now)
     if kind and books:
         save_snapshot({"date":today,"kind":kind,"at":now.isoformat(),

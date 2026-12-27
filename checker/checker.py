@@ -118,8 +118,10 @@ def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
                "Accept-Language": "he-IL,he;q=0.9",
                "Accept": "text/html,application/xhtml+xml"}
     # ביזפורטל חוסם כתובות GitHub; גיבוי דרך AllOrigins החינמי.
-    urls = [url, "https://api.allorigins.win/raw?url=" +
-            urllib.parse.quote(url, safe="")]
+    urls = [url,
+            "https://api.allorigins.win/raw?url=" + urllib.parse.quote(url, safe=""),
+            "https://api.codetabs.com/v1/proxy?quest=" + url,
+            "https://api.allorigins.win/raw?url=" + urllib.parse.quote(url, safe="")]
     last_exc = None
     for u in urls:
         try:

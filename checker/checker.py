@@ -354,6 +354,9 @@ def main():
             if "cash_balance" in private:
                 cfg["cash_balance"] = float(private["cash_balance"])
         except Exception as exc:
+            if not args.dry_run and not args.mock:
+                print(f"טעינת מנות פרטיות נכשלה, עוצר בלי הגדרות דוגמה: {exc}")
+                return 1
             print(f"טעינת מנות פרטיות נכשלה, ממשיך עם הגדרות הדוגמה: {exc}")
     test_flag = os.path.join(ROOT, "checker", "TEST_ALERT")
     try:
@@ -439,10 +442,8 @@ def main():
         if not r:
             print(f"מנה {lot['name']}: אין מספיק קונים למכירת כל המנה.")
             continue
-        print(f"מנה {lot['name']}: ממוצע קונים {r['wavg']:.3f}, תמורה {r['proceeds']:.2f}, "
-              f"עלות {r['cost']:.2f}, רווח נטו עמלה בפועל {r['net_actual']:.2f} ש״ח "
-              f"({r['net_actual_pct']:.2f}%), עמלה יחסית {r['net_relative']:.2f} ש״ח "
-              f"({r['net_relative_pct']:.2f}%)")
+        print(f"מנה {lot['name']}: רווח נטו עמלה בפועל {r['net_actual_pct']:.2f}%, "
+              f"עמלה יחסית {r['net_relative_pct']:.2f}%")
         pct = r["net_actual_pct"]
         level = 5 if pct >= cfg.get("sell_alert_2_pct", 5.0) else \
             3 if pct >= cfg.get("sell_alert_1_pct", 3.0) else 0
@@ -481,6 +482,9 @@ def main():
             "stocks":[book_snapshot(st,books[str(st["id"])]) for st in cfg["stocks"]
                       if str(st["id"]) in books]}, args.dry_run)
     save_state(args.state, state)
+    if cfg["stocks"] and not books:
+        print("כל משיכות הנתונים נכשלו.")
+        return 1
     return 0
 
 

@@ -349,21 +349,23 @@ def main():
             sys.path.insert(0, os.path.join(ROOT, "voice-alerts"))
             import yemot
             private = json.loads(yemot.download_text("ivr2:/checker/lots.json"))
+            if not private.get("stocks") or not private.get("lots"):
+                raise ValueError("קובץ פרטי בלי מניות ומנות")
             if private.get("stocks"):
                 cfg["stocks"] = [x for x in private["stocks"] if x.get("active", True)]
-                print(f"נטענו {len(cfg['stocks'])} מניות מעקב מהקובץ הפרטי.")
+                print("נטען קובץ פרטי.")
             if private.get("lots"):
                 cfg["lots"] = private["lots"]
-                print(f"נטענו {len(private['lots'])} מנות מהקובץ הפרטי.")
+                pass
             if "buy_alerts_enabled" in private:
                 cfg["buy_alerts_enabled"] = bool(private["buy_alerts_enabled"])
             if "cash_balance" in private:
                 cfg["cash_balance"] = float(private["cash_balance"])
         except Exception as exc:
             if not args.dry_run and not args.mock:
-                print(f"טעינת מנות פרטיות נכשלה, עוצר בלי הגדרות דוגמה: {exc}")
+                print("טעינת קובץ פרטי נכשלה, עוצר.")
                 return 1
-            print(f"טעינת מנות פרטיות נכשלה, ממשיך עם הגדרות הדוגמה: {exc}")
+            print("טעינת קובץ פרטי נכשלה, ממשיך עם דוגמה בבדיקה יבשה.")
     test_flag = os.path.join(ROOT, "checker", "TEST_ALERT")
     try:
         with open(test_flag, encoding="utf-8") as fh:
@@ -496,7 +498,7 @@ def main():
                 if action == "do_not_sell":
                     state[f"sell:{answered['stock_name']}"] = {"alerted": 99}
         except Exception as exc:
-            print(f"קריאת הקשה נכשלה: {exc}")
+            print("קריאת הקשה נכשלה.")
     kind = "test" if args.snapshot else snapshot_due(now)
     if kind and books:
         save_snapshot({"date":today,"kind":kind,"at":now.isoformat(),

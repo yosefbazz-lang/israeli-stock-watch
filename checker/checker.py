@@ -351,6 +351,8 @@ def main():
                 print(f"נטענו {len(private['lots'])} מנות מהקובץ הפרטי.")
             if "buy_alerts_enabled" in private:
                 cfg["buy_alerts_enabled"] = bool(private["buy_alerts_enabled"])
+            if "cash_balance" in private:
+                cfg["cash_balance"] = float(private["cash_balance"])
         except Exception as exc:
             print(f"טעינת מנות פרטיות נכשלה, ממשיך עם הגדרות הדוגמה: {exc}")
     test_flag = os.path.join(ROOT, "checker", "TEST_ALERT")
@@ -401,6 +403,9 @@ def main():
         print(f"{stock['name']}: שער אחרון {book['last']:.3f} ש״ח, "
               f"מוכר ראשון {book['asks'][0][0]:.3f}×{book['asks'][0][1]}, "
               f"פער {res['gap_pct']:.2f}%")
+        balance = cfg.get("cash_balance")
+        if balance is not None:
+            res["options"] = [o for o in res["options"] if o["cost"] <= balance]
         if cfg.get("buy_alerts_enabled", True) and res["gap_pct"] >= gap_threshold and res["options"]:
             key = f"buy:{sid}:{today}"
             words = ["אחת", "שתיים", "שלוש", "ארבע"]
@@ -463,7 +468,11 @@ def main():
 
     if not args.dry_run:
         try:
-            check_pending_key(now)
+            answered = check_pending_key(now)
+            if answered and answered.get("type") == "sell":
+                action = answered["keys"][answered["chosen_key"]]["action"]
+                if action == "do_not_sell":
+                    state[f"sell:{answered['stock_name']}"] = {"alerted": 99}
         except Exception as exc:
             print(f"קריאת הקשה נכשלה: {exc}")
     kind = "test" if args.snapshot else snapshot_due(now)

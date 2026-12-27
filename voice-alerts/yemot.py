@@ -201,7 +201,7 @@ def main():
             })
     elif args.cmd == "check-approval":
         result = check_approval(args.since_date, args.since_time)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print("סטטוס:", result.get("responseStatus") if isinstance(result, dict) else "התקבל")
 
 
 if __name__ == "__main__":

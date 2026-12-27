@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
 from zoneinfo import ZoneInfo
@@ -112,14 +113,25 @@ def parse_bizportal(html):
 
 def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
     url = url_template.format(id=sec_id)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                         "AppleWebKit/537.36 (KHTML, like Gecko) "
-                         "Chrome/126.0 Safari/537.36",
-                         "Accept-Language": "he-IL,he;q=0.9",
-                         "Accept": "text/html,application/xhtml+xml"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        html = resp.read().decode("utf-8", errors="replace")
-    return parse_bizportal(html)
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+               "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+               "Accept-Language": "he-IL,he;q=0.9",
+               "Accept": "text/html,application/xhtml+xml"}
+    # ביזפורטל חוסם כתובות GitHub; גיבוי דרך AllOrigins החינמי.
+    urls = [url, "https://api.allorigins.win/raw?url=" +
+            urllib.parse.quote(url, safe="")]
+    last_exc = None
+    for u in urls:
+        try:
+            req = urllib.request.Request(u, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                html = resp.read().decode("utf-8", errors="replace")
+            book = parse_bizportal(html)
+            if book["last"] is not None:
+                return book
+        except Exception as exc:
+            last_exc = exc
+    raise last_exc or RuntimeError("no data")
 
 
 # ---------- חישובים ----------

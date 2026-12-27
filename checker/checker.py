@@ -240,7 +240,7 @@ def book_snapshot(stock, book):
 def save_snapshot(snap, dry_run):
     """שומר צילום בקובץ פרטי בימות המשיח, ממוזג לפי תאריך וסוג."""
     if dry_run or not os.environ.get("YEMOT_TOKEN"):
-        print(f"[צילום יבש] {snap['date']} {snap['kind']}: {len(snap['stocks'])} מניות")
+        print("[צילום יבש]")
         return False
     sys.path.insert(0, os.path.join(ROOT,"voice-alerts")); import yemot
     try: data=json.loads(yemot.download_text("ivr2:/checker/snapshots.json"))
@@ -250,7 +250,7 @@ def save_snapshot(snap, dry_run):
     for k in sorted(data)[:-60]: del data[k]
     yemot.call("UploadTextFile",{"what":"ivr2:/checker/snapshots.json",
         "contents":json.dumps(data,ensure_ascii=False)})
-    print(f"[צילום נשמר] {snap['date']} {snap['kind']}: {len(snap['stocks'])} מניות")
+    print("[צילום נשמר]")
     return True
 
 # ---------- מצב התראות ----------
@@ -506,7 +506,7 @@ def main():
                       if str(st["id"]) in books]}, args.dry_run)
     save_state(args.state, state)
     if cfg["stocks"] and len(books) * 2 < len(cfg["stocks"]):
-        print(f"רק {len(books)} מתוך {len(cfg['stocks'])} נמשכו.")
+        print("פחות מחצי מהניירות נמשכו.")
         return 1
     return 0
 

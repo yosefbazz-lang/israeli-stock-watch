@@ -112,7 +112,11 @@ def parse_bizportal(html):
 
 def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
     url = url_template.format(id=sec_id)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 stock-watch-checker"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                         "AppleWebKit/537.36 (KHTML, like Gecko) "
+                         "Chrome/126.0 Safari/537.36",
+                         "Accept-Language": "he-IL,he;q=0.9",
+                         "Accept": "text/html,application/xhtml+xml"})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         html = resp.read().decode("utf-8", errors="replace")
     return parse_bizportal(html)

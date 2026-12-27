@@ -277,7 +277,7 @@ def send_alert(text, dry_run, pending=None):
     """צינתוק רק אם מופעל ויש טוקן. לפניו: התראה ממתינה ותשובה לכל בחירה."""
     enabled = os.environ.get("ALERTS_ENABLED", "").lower() == "true"
     if dry_run or not enabled or not os.environ.get("YEMOT_TOKEN"):
-        print(f"[יבש, לא נשלח צינתוק] {text}")
+        print("[יבש, לא נשלח צינתוק]")
         return False
     yemot = _yemot()
     if pending:
@@ -288,7 +288,7 @@ def send_alert(text, dry_run, pending=None):
                 "what": f"ivr2:/1/{key}/000.tts", "contents": opt["response"]})
     yemot_path = os.path.join(ROOT, "voice-alerts", "yemot.py")
     subprocess.run([sys.executable, yemot_path, "alert", text], check=True, timeout=90)
-    print(f"[נשלח צינתוק] {text}")
+    print("[נשלח צינתוק]")
     return True
 
 def check_pending_key(now):
@@ -317,7 +317,7 @@ def check_pending_key(now):
                     "status": "answered"})
     yemot.call("UploadTextFile", {"what": "ivr2:/checker/pending.json",
         "contents": json.dumps(pending, ensure_ascii=False)})
-    print(f"[הקשה נקראה] {pending.get('type')} {pending.get('stock_name')}: בחירה {key}")
+    print("[הקשה נקראה]")
     return pending
 
 def make_pending(kind, name, sid, keys, now):
@@ -341,6 +341,9 @@ def main():
     with open(args.config, encoding="utf-8") as fh:
         cfg = json.load(fh)
     # מנות אמיתיות נשמרות בקובץ פרטי בימות המשיח, לא בריפו.
+    if not args.dry_run and not args.mock and not os.environ.get("YEMOT_TOKEN"):
+        print("חסר טוקן, עוצר במצב אמיתי בלי הגדרות דוגמה.")
+        return 1
     if os.environ.get("YEMOT_TOKEN"):
         try:
             sys.path.insert(0, os.path.join(ROOT, "voice-alerts"))
@@ -414,19 +417,17 @@ def main():
                 if exc is not None:
                     raise exc
         except Exception as exc:  # מקור לא נגיש: מדווחים וממשיכים
-            print(f"{stock['name']} ({sid}): משיכה נכשלה: {exc}")
+            print("משיכה נכשלה לנייר אחד.")
             continue
         if not book or book["last"] is None:
-            print(f"{stock['name']} ({sid}): אין נתונים מהמקור.")
+            print("אין נתונים מהמקור לנייר אחד.")
             continue
         books[sid] = book
         res = buy_options(stock, book, commission)
         if not res:
-            print(f"{stock['name']}: שער אחרון {book['last']:.3f}, אין היצע.")
+            print("נייר נמשך, אין היצע.")
             continue
-        print(f"{stock['name']}: שער אחרון {book['last']:.3f} ש״ח, "
-              f"מוכר ראשון {book['asks'][0][0]:.3f}×{book['asks'][0][1]}, "
-              f"פער {res['gap_pct']:.2f}%")
+        print("נייר נמשך.")
         balance = cfg.get("cash_balance")
         if balance is not None:
             res["options"] = [o for o in res["options"] if o["cost"] <= balance]
@@ -461,10 +462,9 @@ def main():
             continue
         r = lot_net(lot, book, commission, tax_rate)
         if not r:
-            print(f"מנה {lot['name']}: אין מספיק קונים למכירת כל המנה.")
+            print("מנה: אין מספיק קונים.")
             continue
-        print(f"מנה {lot['name']}: רווח נטו עמלה בפועל {r['net_actual_pct']:.2f}%, "
-              f"עמלה יחסית {r['net_relative_pct']:.2f}%")
+        print("מנה חושבה.")
         pct = r["net_actual_pct"]
         level = 5 if pct >= cfg.get("sell_alert_2_pct", 5.0) else \
             3 if pct >= cfg.get("sell_alert_1_pct", 3.0) else 0

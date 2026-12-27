@@ -10,6 +10,7 @@ ALERTS_ENABLED=true וגם YEMOT_TOKEN מוגדר, ורק דרך voice-alerts/ye
 הנתונים עלולים להיות בהשהיה; לפני ביצוע בודקים ספר מרוענן בברוקר.
 """
 import argparse
+import concurrent.futures
 import datetime
 import json
 import os
@@ -388,12 +389,30 @@ def main():
     state = load_state(args.state)
     today = now.strftime("%Y-%m-%d")
     books = {}
+    prefetched = {}
+    if not args.mock:
+        def _fetch(stock):
+            last_exc = None
+            for _ in range(3):
+                try:
+                    return str(stock["id"]), fetch_book(
+                        str(stock["id"]), cfg.get("url_template", DEFAULT_URL)), None
+                except Exception as exc:
+                    last_exc = exc
+            return str(stock["id"]), None, last_exc
+        with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
+            for sid, book, exc in pool.map(_fetch, cfg["stocks"]):
+                prefetched[sid] = (book, exc)
 
     for stock in cfg["stocks"]:
         sid = str(stock["id"])
         try:
-            book = mock.get(sid) if args.mock else fetch_book(
-                sid, cfg.get("url_template", DEFAULT_URL))
+            if args.mock:
+                book = mock.get(sid)
+            else:
+                book, exc = prefetched.get(sid, (None, None))
+                if exc is not None:
+                    raise exc
         except Exception as exc:  # מקור לא נגיש: מדווחים וממשיכים
             print(f"{stock['name']} ({sid}): משיכה נכשלה: {exc}")
             continue
@@ -484,8 +503,8 @@ def main():
             "stocks":[book_snapshot(st,books[str(st["id"])]) for st in cfg["stocks"]
                       if str(st["id"]) in books]}, args.dry_run)
     save_state(args.state, state)
-    if cfg["stocks"] and not books:
-        print("כל משיכות הנתונים נכשלו.")
+    if cfg["stocks"] and len(books) * 2 < len(cfg["stocks"]):
+        print(f"רק {len(books)} מתוך {len(cfg['stocks'])} נמשכו.")
         return 1
     return 0
 

@@ -21,3 +21,14 @@ class TestRules(unittest.TestCase):
         self.assertIsNone(checker.walk_cost([(10, 2)], 5))
 if __name__ == "__main__":
     unittest.main()
+
+class TestGlobesParse(unittest.TestCase):
+    def test_parse_globes_truncated(self):
+        text = ('[{"Table":{"Security":[{"LastDealRate":"4235",'
+                '"SellLimit1":"4250","SellVolume1":"248","SellLimit2":"4270","SellVolume2":"170",'
+                '"BuyLimit1":"4107","BuyVolume1":"248","BuyLimit2":"3700","BuyVolume2":"253",'
+                '"BuyLimit3":"3667"')
+        book = checker.parse_globes(text)
+        self.assertEqual(book["last"], 42.35)
+        self.assertEqual(book["asks"][0], (42.50, 248))
+        self.assertEqual(book["bids"][0], (41.07, 248))

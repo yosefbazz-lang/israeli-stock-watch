@@ -127,6 +127,7 @@ def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
             "https://api.allorigins.win/raw?url=" + urllib.parse.quote(url, safe=""),
             "https://api.codetabs.com/v1/proxy?quest=" + url]))
     last_exc = None
+    deadline = time.monotonic() + 120  # total budget, workflow-safe
     for round_no in range(3):
         for u in urls:
             try:
@@ -139,8 +140,8 @@ def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
                 last_exc = RuntimeError("empty book")
             except Exception as exc:
                 last_exc = exc
-        if round_no < 2:
-            time.sleep(2 * (round_no + 1))
+        if round_no < 2 and time.monotonic() < deadline:
+            time.sleep(min(2 * (round_no + 1), max(0, deadline - time.monotonic())))
     raise last_exc or RuntimeError("no data")
 
 

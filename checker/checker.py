@@ -6,11 +6,15 @@ ALERTS_ENABLED=true וגם YEMOT_TOKEN מוגדר, ורק דרך voice-alerts/ye
 
 הסקריפט לא נכנס לברוקר: הוא לא בודק יתרת מזומן ולא מבצע קנייה/מכירה.
 התראת קנייה אומרת במפורש שצריך לבדוק יתרה לפני ביצוע.
-מקור נתונים: עמוד ביזפורטל הציבורי של הנייר (ספר פקודות, שערים באגורות).
+מקור נתונים: גלובס (GTOFeeder), גיבוי ביזפורטל ומתווכים. שערים באגורות.
 הנתונים עלולים להיות בהשהיה; לפני ביצוע בודקים ספר מרוענן בברוקר.
 """
 import argparse
 import concurrent.futures
+import http.client
+import http.cookiejar
+import threading
+import time
 import datetime
 import json
 import os
@@ -112,22 +116,100 @@ def parse_bizportal(html):
     return {"last": last, "bids": bids, "asks": asks}
 
 
-def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
+def parse_globes(text):
+    """ספר מגלובס (אגורות). סובלני לקטיעה: השדות בתחילת ה-JSON."""
+    def field(name):
+        m = re.search(r'"%s":"([^"]*)"' % name, text)
+        return num(m.group(1)) if m else None
+    last = field("LastDealRate") or field("LastKnownRate") or field("CloseRate")
+    bids, asks = [], []
+    for i in range(1, 6):
+        bp, bq = field(f"BuyLimit{i}"), field(f"BuyVolume{i}")
+        ap, aq = field(f"SellLimit{i}"), field(f"SellVolume{i}")
+        if bp and bq:
+            bids.append((bp / 100.0, int(bq)))
+        if ap and aq:
+            asks.append((ap / 100.0, int(aq)))
+    bids.sort(key=lambda x: -x[0]); asks.sort(key=lambda x: x[0])
+    return {"last": last / 100.0 if last else None, "bids": bids, "asks": asks}
+
+
+_GLOBES_LOCK = threading.Lock()
+_GLOBES_OPENER = None
+_GLOBES_META = {}
+
+
+def _read(opener, req, timeout):
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+    except http.client.IncompleteRead as exc:
+        return exc.partial.decode("utf-8", errors="replace")
+
+
+def fetch_globes(sec_id, timeout=12):
+    """גלובס: חימום עמוד ל-Cookie/compNum, ואז GTOFeeder. ניסיונות עם המתנה."""
+    global _GLOBES_OPENER
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+               "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
+               "Accept-Language": "he-IL,he;q=0.9", "Accept-Encoding": "identity"}
+    page = f"https://www.globes.co.il/portal/instrument.aspx?quote=TASE:{sec_id}"
+    last_exc = None
+    for attempt in range(3):
+        try:
+            with _GLOBES_LOCK:
+                if _GLOBES_OPENER is None:
+                    jar = http.cookiejar.CookieJar()
+                    _GLOBES_OPENER = urllib.request.build_opener(
+                        urllib.request.HTTPCookieProcessor(jar))
+                opener = _GLOBES_OPENER
+                meta = _GLOBES_META.get(sec_id)
+            if meta is None:
+                html = _read(opener, urllib.request.Request(page, headers=headers), timeout)
+                comp = re.search(r'id="insCompNum" value="([^"]*)"', html)
+                typ = re.search(r'id="instypeid" value="([^"]*)"', html)
+                meta = (comp.group(1) if comp else "", typ.group(1) if typ else "6")
+                with _GLOBES_LOCK:
+                    _GLOBES_META[sec_id] = meta
+            data = urllib.parse.urlencode({
+                "instrumentId": sec_id, "isRealTime": "false",
+                "compNum": meta[0], "type": meta[1], "userId": "",
+                "exchangeId": "45", "mode": "", "test": "0"}).encode()
+            req = urllib.request.Request(
+                "https://www.globes.co.il/Portal/Handlers/GTOFeeder.ashx",
+                data=data, headers={**headers, "Referer": page,
+                                    "X-Requested-With": "XMLHttpRequest"})
+            book = parse_globes(_read(opener, req, timeout))
+            if book["last"] is not None and (book["bids"] or book["asks"]):
+                return book
+            last_exc = RuntimeError("globes: no book")
+        except Exception as exc:
+            last_exc = exc
+        time.sleep(0.8 * (attempt + 1))
+    raise last_exc or RuntimeError("globes: no data")
+
+
+def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=12):
+    # מקור ראשי: גלובס ישירות. גיבוי: ביזפורטל ישירות ודרך מתווכים,
+    # timeout קצר לכל מסלול, בלי לחזור על אותו מתווך שוב ושוב.
+    try:
+        return fetch_globes(sec_id, timeout=timeout)
+    except Exception:
+        pass
     url = url_template.format(id=sec_id)
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
                "Accept-Language": "he-IL,he;q=0.9",
                "Accept": "text/html,application/xhtml+xml"}
-    # ביזפורטל חוסם כתובות GitHub; גיבוי דרך AllOrigins החינמי.
-    urls = [url,
-            "https://api.allorigins.win/raw?url=" + urllib.parse.quote(url, safe=""),
-            "https://api.codetabs.com/v1/proxy?quest=" + url,
-            "https://api.allorigins.win/raw?url=" + urllib.parse.quote(url, safe="")]
+    bust = f"{url}?cb={int(time.time())}"
+    routes = [(url, 6),
+              ("https://api.allorigins.win/raw?url=" + urllib.parse.quote(bust, safe=""), 12),
+              ("https://api.codetabs.com/v1/proxy?quest=" + bust, 8)]
     last_exc = None
-    for u in urls:
+    for u, t in routes:
         try:
             req = urllib.request.Request(u, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=t) as resp:
                 html = resp.read().decode("utf-8", errors="replace")
             book = parse_bizportal(html)
             if book["last"] is not None:
@@ -397,15 +479,12 @@ def main():
     prefetched = {}
     if not args.mock:
         def _fetch(stock):
-            last_exc = None
-            for _ in range(3):
-                try:
-                    return str(stock["id"]), fetch_book(
-                        str(stock["id"]), cfg.get("url_template", DEFAULT_URL)), None
-                except Exception as exc:
-                    last_exc = exc
-            return str(stock["id"]), None, last_exc
-        with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
+            try:
+                return str(stock["id"]), fetch_book(
+                    str(stock["id"]), cfg.get("url_template", DEFAULT_URL)), None
+            except Exception as exc:
+                return str(stock["id"]), None, exc
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
             for sid, book, exc in pool.map(_fetch, cfg["stocks"]):
                 prefetched[sid] = (book, exc)
 

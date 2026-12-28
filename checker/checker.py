@@ -16,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import sys
 import urllib.parse
 import urllib.request
@@ -118,22 +119,28 @@ def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
                "Accept-Language": "he-IL,he;q=0.9",
                "Accept": "text/html,application/xhtml+xml"}
-    # ביזפורטל חוסם כתובות GitHub; גיבוי דרך AllOrigins החינמי.
-    urls = [url,
+    # ביזפורטל חוסם כתובות GitHub; גיבוי דרך פרוקסי חינמי.
+    # SIDE-STOCKS-FETCH-001: 9/9 נכשלו ב-10:00 ו-5/9 ב-10:30 בלי ניסיון
+    # חוזר. עכשיו: כתובות בלי כפילות, 3 סבבים עם השהיה גדלה, וספר עם
+    # ביקוש/היצע גם בלי שער אחרון נספר הצלחה חלקית ולא כשל.
+    urls = list(dict.fromkeys([url,
             "https://api.allorigins.win/raw?url=" + urllib.parse.quote(url, safe=""),
-            "https://api.codetabs.com/v1/proxy?quest=" + url,
-            "https://api.allorigins.win/raw?url=" + urllib.parse.quote(url, safe="")]
+            "https://api.codetabs.com/v1/proxy?quest=" + url]))
     last_exc = None
-    for u in urls:
-        try:
-            req = urllib.request.Request(u, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                html = resp.read().decode("utf-8", errors="replace")
-            book = parse_bizportal(html)
-            if book["last"] is not None:
-                return book
-        except Exception as exc:
-            last_exc = exc
+    for round_no in range(3):
+        for u in urls:
+            try:
+                req = urllib.request.Request(u, headers=headers)
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    html = resp.read().decode("utf-8", errors="replace")
+                book = parse_bizportal(html)
+                if book["last"] is not None or book["bids"] or book["asks"]:
+                    return book
+                last_exc = RuntimeError("empty book")
+            except Exception as exc:
+                last_exc = exc
+        if round_no < 2:
+            time.sleep(2 * (round_no + 1))
     raise last_exc or RuntimeError("no data")
 
 

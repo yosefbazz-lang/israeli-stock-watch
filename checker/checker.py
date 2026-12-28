@@ -127,12 +127,15 @@ def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
             "https://api.allorigins.win/raw?url=" + urllib.parse.quote(url, safe=""),
             "https://api.codetabs.com/v1/proxy?quest=" + url]))
     last_exc = None
-    deadline = time.monotonic() + 120  # total budget, workflow-safe
+    deadline = time.monotonic() + 120  # hard total budget, workflow-safe
     for round_no in range(3):
         for u in urls:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise last_exc or RuntimeError("fetch deadline exceeded")
             try:
                 req = urllib.request.Request(u, headers=headers)
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with urllib.request.urlopen(req, timeout=min(timeout, remaining)) as resp:
                     html = resp.read().decode("utf-8", errors="replace")
                 book = parse_bizportal(html)
                 if book["last"] is not None or book["bids"] or book["asks"]:

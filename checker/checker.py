@@ -113,36 +113,63 @@ def parse_bizportal(html):
     return {"last": last, "bids": bids, "asks": asks}
 
 
-def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20):
+FETCH_BUDGET_SEC = 120  # תקציב זמן כולל לנייר אחד, כולל כל הניסיונות
+FETCH_ROUNDS = 3
+
+
+def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=20,
+               budget=FETCH_BUDGET_SEC, rounds=FETCH_ROUNDS):
+    """ספר פקודות לנייר אחד, בתוך תקציב זמן אחד לכל הניסיונות.
+
+    SIDE-STOCKS-FETCH-002: לפני כל בקשה בודקים כמה זמן נשאר, וזמן
+    הבקשה הוא המינימום בין timeout לזמן שנשאר, כך שהתקציב באמת עוצר.
+    ספר בלי שער אחרון לא עוצר את החיפוש: ממשיכים לגיבויים, כמו קודם.
+    """
     url = url_template.format(id=sec_id)
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
                "Accept-Language": "he-IL,he;q=0.9",
                "Accept": "text/html,application/xhtml+xml"}
-    # ביזפורטל חוסם כתובות GitHub; גיבוי דרך פרוקסי חינמי.
-    # SIDE-STOCKS-FETCH-001: 9/9 נכשלו ב-10:00 ו-5/9 ב-10:30 בלי ניסיון
-    # חוזר. עכשיו: כתובות בלי כפילות, 3 סבבים עם השהיה גדלה, וספר עם
-    # ביקוש/היצע גם בלי שער אחרון נספר הצלחה חלקית ולא כשל.
+    # ביזפורטל חוסם כתובות GitHub; גיבוי דרך פרוקסי חינמי, בלי כפילות.
     urls = list(dict.fromkeys([url,
             "https://api.allorigins.win/raw?url=" + urllib.parse.quote(url, safe=""),
             "https://api.codetabs.com/v1/proxy?quest=" + url]))
+    deadline = time.monotonic() + budget
     last_exc = None
-    deadline = time.monotonic() + 120  # total budget, workflow-safe
-    for round_no in range(3):
+    for round_no in range(rounds):
         for u in urls:
+            left = deadline - time.monotonic()
+            if left < 1:
+                raise last_exc or TimeoutError("fetch budget exhausted")
             try:
                 req = urllib.request.Request(u, headers=headers)
-                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                with urllib.request.urlopen(req, timeout=min(timeout, left)) as resp:
                     html = resp.read().decode("utf-8", errors="replace")
                 book = parse_bizportal(html)
-                if book["last"] is not None or book["bids"] or book["asks"]:
+                if book["last"] is not None:
                     return book
-                last_exc = RuntimeError("empty book")
+                last_exc = RuntimeError("no last price")
             except Exception as exc:
                 last_exc = exc
-        if round_no < 2 and time.monotonic() < deadline:
-            time.sleep(min(2 * (round_no + 1), max(0, deadline - time.monotonic())))
+        if round_no < rounds - 1:
+            left = deadline - time.monotonic()
+            if left < 1:
+                break
+            time.sleep(min(2 * (round_no + 1), left))
     raise last_exc or RuntimeError("no data")
+
+
+def fetch_one(stock, url_template=DEFAULT_URL):
+    """נייר אחד: (מזהה, ספר או None, חריגה או None).
+
+    הניסיונות החוזרים כולם בתוך fetch_book ובתוך תקציב אחד. לולאה חיצונית
+    נוספת כאן הכפילה את הזמן מעבר למגבלת ה-job (546 שניות מול 300).
+    """
+    sid = str(stock["id"])
+    try:
+        return sid, fetch_book(sid, url_template), None
+    except Exception as exc:
+        return sid, None, exc
 
 
 # ---------- חישובים ----------
@@ -405,14 +432,7 @@ def main():
     prefetched = {}
     if not args.mock:
         def _fetch(stock):
-            last_exc = None
-            for _ in range(3):
-                try:
-                    return str(stock["id"]), fetch_book(
-                        str(stock["id"]), cfg.get("url_template", DEFAULT_URL)), None
-                except Exception as exc:
-                    last_exc = exc
-            return str(stock["id"]), None, last_exc
+            return fetch_one(stock, cfg.get("url_template", DEFAULT_URL))
         with concurrent.futures.ThreadPoolExecutor(max_workers=9) as pool:
             for sid, book, exc in pool.map(_fetch, cfg["stocks"]):
                 prefetched[sid] = (book, exc)

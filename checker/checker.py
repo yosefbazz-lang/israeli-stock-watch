@@ -157,10 +157,9 @@ def fetch_globes(sec_id, timeout=12, deadline=None):
     last_exc = None
     for attempt in range(3):
         if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
                 raise TimeoutError("globes: total deadline exceeded")
-            timeout = min(timeout, remaining)
         try:
             with _GLOBES_LOCK:
                 if _GLOBES_OPENER is None:
@@ -216,10 +215,9 @@ def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=12, total_deadline=60):
               ("https://api.codetabs.com/v1/proxy?quest=" + bust, 8)]
     last_exc = None
     for u, t in routes:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
+        t = min(t, deadline - time.monotonic())
+        if t <= 0:
             raise TimeoutError("fetch_book: total deadline exceeded")
-        t = min(t, remaining)
         try:
             req = urllib.request.Request(u, headers=headers)
             with urllib.request.urlopen(req, timeout=t) as resp:

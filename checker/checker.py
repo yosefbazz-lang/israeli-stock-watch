@@ -147,7 +147,7 @@ def _read(opener, req, timeout):
         return exc.partial.decode("utf-8", errors="replace")
 
 
-def fetch_globes(sec_id, timeout=12):
+def fetch_globes(sec_id, timeout=12, deadline=None):
     """גלובס: חימום עמוד ל-Cookie/compNum, ואז GTOFeeder. ניסיונות עם המתנה."""
     global _GLOBES_OPENER
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -156,6 +156,10 @@ def fetch_globes(sec_id, timeout=12):
     page = f"https://www.globes.co.il/portal/instrument.aspx?quote=TASE:{sec_id}"
     last_exc = None
     for attempt in range(3):
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                raise TimeoutError("globes: total deadline exceeded")
         try:
             with _GLOBES_LOCK:
                 if _GLOBES_OPENER is None:
@@ -185,15 +189,19 @@ def fetch_globes(sec_id, timeout=12):
             last_exc = RuntimeError("globes: no book")
         except Exception as exc:
             last_exc = exc
-        time.sleep(0.8 * (attempt + 1))
+        pause = 0.8 * (attempt + 1)
+        if deadline is not None:
+            pause = min(pause, max(0.0, deadline - time.monotonic()))
+        time.sleep(pause)
     raise last_exc or RuntimeError("globes: no data")
 
 
-def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=12):
+def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=12, total_deadline=60):
     # מקור ראשי: גלובס ישירות. גיבוי: ביזפורטל ישירות ודרך מתווכים,
     # timeout קצר לכל מסלול, בלי לחזור על אותו מתווך שוב ושוב.
+    deadline = time.monotonic() + total_deadline
     try:
-        return fetch_globes(sec_id, timeout=timeout)
+        return fetch_globes(sec_id, timeout=timeout, deadline=deadline)
     except Exception:
         pass
     url = url_template.format(id=sec_id)
@@ -207,12 +215,15 @@ def fetch_book(sec_id, url_template=DEFAULT_URL, timeout=12):
               ("https://api.codetabs.com/v1/proxy?quest=" + bust, 8)]
     last_exc = None
     for u, t in routes:
+        t = min(t, deadline - time.monotonic())
+        if t <= 0:
+            raise TimeoutError("fetch_book: total deadline exceeded")
         try:
             req = urllib.request.Request(u, headers=headers)
             with urllib.request.urlopen(req, timeout=t) as resp:
                 html = resp.read().decode("utf-8", errors="replace")
             book = parse_bizportal(html)
-            if book["last"] is not None:
+            if book["last"] is not None or book["bids"] or book["asks"]:
                 return book
         except Exception as exc:
             last_exc = exc
